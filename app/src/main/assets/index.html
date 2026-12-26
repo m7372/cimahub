@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CimaHub</title>
+<style>
+:root{--bg:#0a0e14;--surface:#131a24;--surface2:#1b2431;--line:rgba(255,255,255,.08);--text:#f0f4f8;--muted:#94a3b8;--red:#ef4444;--cyan:#22d3ee;}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:radial-gradient(700px 420px at 100% -10%,rgba(239,68,68,.16),transparent 60%),radial-gradient(700px 420px at -10% 110%,rgba(34,211,238,.12),transparent 60%),var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;min-height:100vh}
+.wrap{max-width:1100px;margin:0 auto;padding:10px 12px 40px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.tab,.ghost,.btn{background:var(--surface2);color:var(--text);border:1px solid var(--line);padding:8px 14px;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit}
+.tab.active{background:linear-gradient(135deg,var(--red),#dc2626);border-color:var(--red);color:#fff}
+.btn{background:var(--red);border-color:var(--red);color:#fff}
+.ghost.cyan{color:var(--cyan);border-color:rgba(34,211,238,.35)}
+select,input{background:#0d131b;color:var(--text);border:1px solid var(--line);padding:8px 10px;border-radius:10px;font-size:13px;font-family:inherit}
+select{max-width:46vw}
+.search{display:flex;gap:6px;flex:1;min-width:190px}
+.search input{flex:1;min-width:0}
+.status{color:var(--muted);font-size:12.5px;margin:6px 2px 10px;min-height:16px}
+.player{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:14px}
+.stage{background:#000;aspect-ratio:16/9}
+.stage video{width:100%;height:100%;display:block;background:#000}
+.pbar{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 12px}
+.pbar b{font-size:13.5px;display:block}
+.muted{color:var(--muted);font-size:11.5px;margin-top:2px;word-break:break-all}
+.qualities{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 10px}
+.q{background:var(--surface2);color:var(--text);border:1px solid var(--line);padding:5px 10px;border-radius:8px;font-size:11.5px;cursor:pointer;font-family:inherit}
+.q.active{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+.series{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:14px}
+.series .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.series b{font-size:14px;flex:1;min-width:120px}
+.eps{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;max-height:210px;overflow:auto}
+.ep{background:var(--surface2);color:var(--cyan);border:1px solid var(--line);padding:7px 12px;border-radius:9px;font-size:12.5px;cursor:pointer;font-family:inherit}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow:hidden;cursor:pointer}
+.card:active{transform:scale(.97)}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;background:#1c2430;display:block}
+.card .info{padding:6px 7px}
+.card .t{font-size:11.5px;line-height:1.35;max-height:46px;overflow:hidden;font-weight:600}
+.card .y{font-size:10px;color:var(--muted);margin-top:2px}
+.pager{display:flex;justify-content:center;align-items:center;gap:10px;margin:16px 0;color:var(--muted);font-size:12px}
+[hidden]{display:none !important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <button id="tab-movie" class="tab active" onclick="switchTab('movie')">أفلام</button>
+    <button id="tab-series" class="tab" onclick="switchTab('series')">مسلسلات</button>
+    <button class="ghost cyan" onclick="playDirect()">رابط مباشر</button>
+  </div>
+  <div class="bar">
+    <select id="catSelect" onchange="onCat()"><option value="">كل التصنيفات</option></select>
+    <div class="search">
+      <input id="q" type="search" placeholder="ابحث عن فيلم أو مسلسل..." onkeydown="if(event.key==='Enter')doSearch()">
+      <button class="btn" onclick="doSearch()">بحث</button>
+    </div>
+  </div>
+
+  <div id="status" class="status">جاري التحميل…</div>
+
+  <section id="playerCard" class="player" hidden>
+    <div class="stage"><video id="video" playsinline controls></video></div>
+    <div class="pbar">
+      <div>
+        <b id="nowPlaying">-</b>
+        <div id="streamInfo" class="muted"></div>
+      </div>
+      <button class="ghost" onclick="closePlayer()">إغلاق</button>
+    </div>
+    <div id="qualities" class="qualities"></div>
+  </section>
+
+  <section id="seriesPanel" class="series" hidden>
+    <div class="row">
+      <b id="seriesTitle"></b>
+      <select id="seasonSelect" onchange="renderEpisodes()"></select>
+      <button class="ghost" onclick="closeSeries()">إغلاق</button>
+    </div>
+    <div id="epsGrid" class="eps"></div>
+  </section>
+
+  <div id="grid" class="grid"></div>
+  <div class="pager">
+    <button class="ghost" onclick="changePage(-1)">السابق</button>
+    <span id="pageLabel">صفحة 1</span>
+    <button class="ghost" onclick="changePage(1)">التالي</button>
+  </div>
+</div>
+<script src="/hls.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let mode = 'movie', page = 1, q = '', cats = {movie:null, series:null};
+let currentSeries = null, hls = null, pushed = false;
+
+function setStatus(t){ $('status').textContent = t; }
+
+async function api(path){
+  const r = await fetch(path, {cache:'no-store'});
+  return r.json();
+}
+
+function card(it){
+  const d = document.createElement('div');
+  d.className = 'card';
+  const img = document.createElement('img');
+  img.loading = 'lazy'; img.alt = '';
+  if (it.poster) { img.src = it.poster; img.onerror = () => { img.style.visibility = 'hidden'; }; }
+  const info = document.createElement('div'); info.className = 'info';
+  const t = document.createElement('div'); t.className = 't'; t.textContent = it.title || '';
+  info.appendChild(t);
+  if (it.year) { const y = document.createElement('div'); y.className = 'y'; y.textContent = it.year; info.appendChild(y); }
+  d.appendChild(img); d.appendChild(info);
+  d.onclick = () => openItem(it);
+  return d;
+}
+
+function pushPanel(){ if (!pushed) { try { history.pushState({panel:1}, ''); pushed = true; } catch(e){} } }
+window.addEventListener('popstate', () => {
+  pushed = false;
+  $('seriesPanel').hidden = true;
+  $('playerCard').hidden = true;
+  stopVideo();
+});
+
+async function loadCategories(){
+  if (!cats[mode]) {
+    try {
+      const r = await api('/api/categories?type=' + mode);
+      cats[mode] = Array.isArray(r) ? r : [];
+    } catch(e) { cats[mode] = []; }
+  }
+  const sel = $('catSelect'); sel.innerHTML = '';
+  const all = document.createElement('option'); all.value = ''; all.textContent = 'كل التصنيفات'; sel.appendChild(all);
+  (cats[mode] || []).forEach(c => {
+    const o = document.createElement('option'); o.value = c.slug; o.textContent = c.label; sel.appendChild(o);
+  });
+}
+
+async function loadList(){
+  setStatus('جاري جلب القائمة...');
+  const cat = $('catSelect').value;
+  const url = q
+    ? ('/api/search?type=' + mode + '&q=' + encodeURIComponent(q))
+    : ('/api/list?type=' + mode + '&cat=' + encodeURIComponent(cat) + '&page=' + page);
+  try {
+    const items = await api(url);
+    if (items && items.error) { $('grid').innerHTML = ''; setStatus('❌ ' + items.error); return; }
+    const grid = $('grid'); grid.innerHTML = '';
+    (items || []).forEach(it => grid.appendChild(card(it)));
+    setStatus('تم عرض ' + (items ? items.length : 0) + ' عنصر');
+    $('pageLabel').textContent = q ? 'نتائج البحث' : ('صفحة ' + page);
+  } catch(e) {
+    setStatus('❌ ' + e.message);
+  }
+}
+
+function switchTab(m){
+  mode = m; page = 1; q = ''; $('q').value = '';
+  $('tab-movie').classList.toggle('active', m === 'movie');
+  $('tab-series').classList.toggle('active', m === 'series');
+  $('seriesPanel').hidden = true;
+  loadCategories().then(loadList);
+}
+function onCat(){ page = 1; q = ''; $('q').value = ''; loadList(); }
+function doSearch(){ q = $('q').value.trim(); page = 1; loadList(); }
+function changePage(d){ if (q) return; page = Math.max(1, page + d); loadList(); window.scrollTo({top:0, behavior:'smooth'}); }
+
+async function openItem(it){
+  if (it.type === 'series') {
+    stopVideo(); $('playerCard').hidden = true;
+    setStatus('جاري جلب الحلقات...');
+    try {
+      const d = await api('/api/series?url=' + encodeURIComponent(it.id));
+      if (d && d.error) { setStatus('❌ ' + d.error); return; }
+      currentSeries = d;
+      $('seriesTitle').textContent = it.title || d.title || '';
+      const keys = Object.keys(d.seasons || {});
+      const sel = $('seasonSelect'); sel.innerHTML = '';
+      keys.forEach(k => {
+        const o = document.createElement('option'); o.value = k; o.textContent = 'الموسم ' + k; sel.appendChild(o);
+      });
+      $('seriesPanel').hidden = false;
+      renderEpisodes();
+      pushPanel();
+      $('seriesPanel').scrollIntoView({behavior:'smooth', block:'start'});
+    } catch(e) { setStatus('❌ ' + e.message); }
+  } else {
+    $('seriesPanel').hidden = true;
+    playTarget(it.id, it.title);
+  }
+}
+
+function renderEpisodes(){
+  if (!currentSeries) return;
+  const s = $('seasonSelect').value;
+  const eps = (currentSeries.seasons || {})[s] || [];
+  const g = $('epsGrid'); g.innerHTML = '';
+  eps.forEach(ep => {
+    const b = document.createElement('button');
+    b.className = 'ep';
+    b.textContent = ep.title;
+    b.onclick = () => playTarget(ep.id, (currentSeries.title || $('seriesTitle').textContent) + ' — ' + ep.title);
+    g.appendChild(b);
+  });
+  setStatus('اختر حلقة (' + eps.length + ' حلقة)');
+}
+
+function prox(u, ref){ return '/proxy?url=' + encodeURIComponent(u) + '&ref=' + encodeURIComponent(ref || ''); }
+
+function stopVideo(){
+  if (hls) { try { hls.destroy(); } catch(e){} hls = null; }
+  const v = $('video');
+  try { v.pause(); v.removeAttribute('src'); v.load(); } catch(e){}
+}
+
+async function playTarget(id, label){
+  stopVideo();
+  $('playerCard').hidden = false;
+  $('nowPlaying').textContent = label || '';
+  $('streamInfo').textContent = 'جاري استخراج روابط التشغيل...';
+  $('qualities').innerHTML = '';
+  setStatus('جاري استخراج روابط التشغيل...');
+  try {
+    const res = await api('/api/resolve?id=' + encodeURIComponent(id));
+    if (!res.ok || !res.sources || !res.sources.length) {
+      const m = (res && res.error) || 'فشل استخراج الرابط';
+      $('streamInfo').textContent = '❌ ' + m;
+      setStatus('❌ ' + m);
+      return;
+    }
+    const qd = $('qualities');
+    res.sources.forEach((s, i) => {
+      const b = document.createElement('button');
+      b.className = 'q' + (i === 0 ? ' active' : '');
+      b.textContent = s.label + ' (' + s.type.toUpperCase() + ')';
+      b.onclick = () => {
+        document.querySelectorAll('#qualities .q').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        playSource(s, label);
+      };
+      qd.appendChild(b);
+    });
+    playSource(res.sources[0], label);
+    pushPanel();
+    $('playerCard').scrollIntoView({behavior:'smooth', block:'start'});
+  } catch(e) {
+    $('streamInfo').textContent = '❌ ' + e.message;
+    setStatus('❌ ' + e.message);
+  }
+}
+
+function playSource(src, label){
+  const video = $('video');
+  if (hls) { try { hls.destroy(); } catch(e){} hls = null; }
+  video.pause(); video.removeAttribute('src'); video.load();
+  const url = prox(src.url, src.referer || '');
+  $('nowPlaying').textContent = label || '';
+  $('streamInfo').textContent = 'سيرفر مباشر (' + String(src.type || 'mp4').toUpperCase() + ') — ' + (src.label || '');
+  setStatus('▶ ' + (label || ''));
+  if (src.type === 'hls' && window.Hls && Hls.isSupported()) {
+    hls = new Hls({maxBufferLength: 30});
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+    hls.on(Hls.Events.ERROR, (e, data) => {
+      if (data && data.fatal) $('streamInfo').textContent = '❌ خطأ في البث: ' + data.type;
+    });
+  } else {
+    video.src = url;
+    video.play().catch(() => {});
+  }
+}
+
+function closePlayer(){ stopVideo(); $('playerCard').hidden = true; }
+function closeSeries(){ $('seriesPanel').hidden = true; }
+
+function playDirect(){
+  const u = (prompt('الصق رابط الفيديو المباشر (m3u8 أو mp4):') || '').trim();
+  if (!u) return;
+  $('seriesPanel').hidden = true;
+  $('playerCard').hidden = false;
+  $('qualities').innerHTML = '';
+  playSource({url: u, type: /\.m3u8(\?|$)/i.test(u) ? 'hls' : 'mp4', label: 'رابط مباشر', referer: ''}, 'رابط مباشر');
+}
+
+loadCategories().then(loadList);
+</script>
+</body>
+</html>
