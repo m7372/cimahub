@@ -137,6 +137,15 @@ select{max-width:46vw}
     </div>
   </section>
 
+  <section id="seriesPanel" class="series" hidden>
+    <div class="row">
+      <b id="seriesTitle"></b>
+      <select id="seasonSelect" onchange="renderEpisodes()"></select>
+      <button class="ghost" onclick="closeSeries()">إغلاق</button>
+    </div>
+    <div id="epsGrid" class="eps"></div>
+  </section>
+
   <div id="grid" class="grid"></div>
   <div class="pager">
     <button class="ghost" onclick="changePage(-1)">السابق</button>

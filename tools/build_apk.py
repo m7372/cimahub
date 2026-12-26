@@ -153,8 +153,8 @@ def build_manifest():
     a.start_ns("android", ANDROID_NS)
     a.start("manifest", [
         (None, "package", "str", "com.mh.cimahub"),
-        ("android", "versionCode", "int", 6),
-        ("android", "versionName", "str", "3.1"),
+        ("android", "versionCode", "int", 7),
+        ("android", "versionName", "str", "3.2"),
     ])
     a.start("uses-sdk", [
         ("android", "minSdkVersion", "int", 24),
