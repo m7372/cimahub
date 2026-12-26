@@ -159,6 +159,64 @@ public class Engine {
         return code == 403 || code == 503;
     }
 
+    // ------------------------------------------------------ media sniff (hidden WebView)
+
+    final java.util.List<String> sniffed = java.util.Collections.synchronizedList(new java.util.ArrayList<String>());
+    volatile boolean sniffOn = false;
+
+    static boolean sniffableUrl(String u) {
+        if (u == null) return false;
+        String l = u.toLowerCase();
+        if (l.startsWith("data:") || l.startsWith("blob:")) return false;
+        return l.contains(".m3u8") || l.contains(".mp4") || l.contains(".mpd") || l.contains("/manifest");
+    }
+
+    void sniffAdd(String u) {
+        if (!sniffOn || u == null || !sniffableUrl(u)) return;
+        synchronized (sniffed) {
+            if (!sniffed.contains(u)) sniffed.add(u);
+        }
+    }
+
+    static boolean isRealDevice() {
+        try {
+            Class.forName("android.os.Build$VERSION");
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // Loads an embed page in the hidden WebView and records media requests issued by its JS player.
+    String sniffMedia(String url, long waitMs) {
+        if (!isRealDevice()) return "";
+        try {
+            ensureHidden();
+            synchronized (sniffed) { sniffed.clear(); }
+            sniffOn = true;
+            loadHiddenUrl(url);
+            long end = System.currentTimeMillis() + waitMs;
+            String found = "";
+            while (System.currentTimeMillis() < end) {
+                synchronized (sniffed) {
+                    for (String u : sniffed) {
+                        String l = u.toLowerCase();
+                        if (l.contains(".m3u8") || l.contains("/manifest") || l.contains(".mpd")) { found = u; break; }
+                        if (found.isEmpty() && l.contains(".mp4")) found = u;
+                    }
+                }
+                if (!found.isEmpty()) break;
+                try { Thread.sleep(250); } catch (InterruptedException ignored) { }
+            }
+            return found;
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            sniffOn = false;
+            try { loadHiddenUrl("about:blank"); } catch (Throwable ignored) { }
+        }
+    }
+
     // ------------------------------------------------------ hidden WebView
 
     void ensureHidden() throws Exception {
@@ -177,7 +235,24 @@ public class Engine {
                             s.setUserAgentString(UA);
                             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
                             s.setAllowFileAccess(true);
-                            hidden.setWebViewClient(new WebViewClient());
+                            hidden.setWebViewClient(new WebViewClient() {
+                                @Override
+                                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                                    try {
+                                        if (sniffOn && request != null) {
+                                            android.net.Uri uu = request.getUrl();
+                                            if (uu != null) sniffAdd(uu.toString());
+                                        }
+                                    } catch (Throwable ignored) { }
+                                    return null;
+                                }
+
+                                @Override
+                                public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                                    try { if (sniffOn) sniffAdd(url); } catch (Throwable ignored) { }
+                                    return null;
+                                }
+                            });
                             hidden.loadUrl(BASE + "/");
                         }
                     }

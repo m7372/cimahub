@@ -895,32 +895,59 @@ public class Sources {
             String watchUrl = id.replaceAll("/+$", "") + "/watch";
             String html = e.fetchPage(watchUrl, id);
             List<JSONObject> list = new ArrayList<JSONObject>();
-            for (JSONObject o : extractDirect(html)) list.add(o);
-            List<String> embeds = all("[\"'](https?://(?:mixdrop|mxdrop|m1xdrop)\\.[^\"']+)[\"']", html);
-            embeds.addAll(all("[\"'](https?://(?:ok\\.ru|odnoklassniki\\.ru)/videoembed/[^\"']+)[\"']", html));
+            for (JSONObject o : extractDirect(html)) {
+                if (o.optString("url").contains("akwams.")) continue;
+                list.add(o);
+            }
+            List<String> embeds = all("[\"'](https?://(?:[a-z0-9-]+\\.)*(?:mxdrop|mixdrop|m1xdrop|ok\\.ru|odnoklassniki\\.ru|voe\\.sx|hgcloud\\.to|dailymotion\\.com|vk\\.com|streamtape\\.com|doodstream|filemoon|vidhide|luluvdo|mp4upload|rubystm|sharkstream|tapecontent|moonstream|waaw|netu|vidoza|upstream|vidlox|abysscdn)[^\"']*)[\"']", html);
             java.util.LinkedHashSet<String> uniq = new java.util.LinkedHashSet<String>(embeds);
+            List<String> failed = new ArrayList<String>();
             int idx = 0;
             StringBuilder names = new StringBuilder();
             for (String u : uniq) {
+                String low = u.toLowerCase();
+                if (low.contains("akwams.") || low.contains(".jpg") || low.contains(".png") || low.contains(".css") || low.contains(".js")) continue;
                 idx++;
-                if (u.contains("ok.ru") || u.contains("odnoklassniki")) {
-                    JSONObject r = tryOkRu(e, u);
-                    if (r != null) {
-                        JSONArray a = r.optJSONArray("sources");
-                        if (a != null) for (int i = 0; i < a.length(); i++) list.add(a.optJSONObject(i));
+                JSONObject r = null;
+                if (low.contains("ok.ru") || low.contains("odnoklassniki")) {
+                    r = tryOkRu(e, u);
+                    if (r == null) r = tryEmbed(e, u, "سيرفر " + idx);
+                } else if (low.contains("mxdrop") || low.contains("mixdrop") || low.contains("m1xdrop")) {
+                    String finalUrl = mxdropMp4(e, u);
+                    if (finalUrl != null && !finalUrl.isEmpty()) {
+                        JSONArray one = new JSONArray();
+                        one.put(source(finalUrl, "سيرفر " + idx + " (MixDrop)", originOf(u), 0));
+                        r = result(true, "", one);
                     }
-                    continue;
+                } else {
+                    r = tryEmbed(e, u, "سيرفر " + idx);
                 }
-                String host = hostOfUrl(u);
-                if (names.length() > 0) names.append(" · ");
-                names.append(host);
-                String finalUrl = mxdropMp4(e, u);
-                if (finalUrl != null && !finalUrl.isEmpty()) {
-                    list.add(source(finalUrl, "سيرفر " + idx + " (" + host + ")", originOf(u), 0));
+                if (r != null && r.optBoolean("ok")) {
+                    JSONArray a = r.optJSONArray("sources");
+                    if (a != null) for (int i = 0; i < a.length(); i++) list.add(a.optJSONObject(i));
+                } else {
+                    String host = hostOfUrl(u);
+                    failed.add(u);
+                    if (names.length() > 0 && names.indexOf(host) < 0) names.append(" · ");
+                    if (names.indexOf(host) < 0) names.append(host);
                 }
             }
             if (list.isEmpty()) {
-                String msg = names.length() > 0 ? ("سيرفرات Akwam الحالية (" + names + ") تعمل عبر مشغل JavaScript ولا تدعم الاستخراج المباشر بعد") : "لم يتم العثور على روابط تشغيل";
+                int tries = 0;
+                for (String fu : failed) {
+                    if (tries >= 2) break;
+                    tries++;
+                    String sniffed = e.sniffMedia(fu, 9000);
+                    if (sniffed != null && !sniffed.isEmpty()) {
+                        list.add(source(sniffed, "سيرفر مباشر (WebView)", originOf(fu), 0));
+                        break;
+                    }
+                }
+            }
+            if (list.isEmpty()) {
+                String msg;
+                if (names.length() > 0) msg = "سيرفرات Akwam الحالية (" + names + ") تعمل عبر مشغّل JavaScript ولا تدعم الاستخراج المباشر بعد";
+                else msg = "لا توجد سيرفرات تشغيل متاحة لهذا العمل على Akwam";
                 return result(false, msg, new JSONArray());
             }
             return sortedSources(list);
