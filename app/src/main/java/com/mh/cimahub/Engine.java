@@ -8,6 +8,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.CookieManager;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
@@ -40,7 +41,7 @@ public class Engine {
     public static final String VHOST = "app.cimahub";
     static final String BASE = "https://shoffree.cc";
     static final String KEY = "b3ad5e429ee8fc4f4d0654dbd214e851";
-    static final String UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+    static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
     final Context ctx;
     final Handler main = new Handler(Looper.getMainLooper());
@@ -81,6 +82,15 @@ public class Engine {
         }
     }
 
+    static String cookieFor(String url) {
+        try {
+            String c = CookieManager.getInstance().getCookie(url);
+            return c == null || c.isEmpty() ? null : c;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     TextResp getPlain(String url, String referer) {
         HttpURLConnection c = null;
         try {
@@ -93,6 +103,8 @@ public class Engine {
             c.setRequestProperty("Accept-Language", "ar,en;q=0.9");
             c.setRequestProperty("Accept-Encoding", "identity");
             if (referer != null && !referer.isEmpty()) c.setRequestProperty("Referer", referer);
+            String ck1 = cookieFor(url);
+            if (ck1 != null) c.setRequestProperty("Cookie", ck1);
             int code = c.getResponseCode();
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String body = readAll(in);
@@ -121,6 +133,8 @@ public class Engine {
             c.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01");
             c.setRequestProperty("Accept-Language", "ar,en;q=0.9");
             c.setRequestProperty("Accept-Encoding", "identity");
+            String ck2 = cookieFor(url);
+            if (ck2 != null) c.setRequestProperty("Cookie", ck2);
             OutputStream os = c.getOutputStream();
             os.write(payload);
             os.flush();
@@ -215,20 +229,104 @@ public class Engine {
         return decodeJs(out[0]);
     }
 
+    static final String JS_CHALLENGE =
+            "(function(){try{"
+            + "if(document.querySelector('#challenge-form,#challenge-running,#challenge-stage,#challenge-error-text,iframe[src*=\"challenges.cloudflare.com\"]'))return true;"
+            + "if(/just a moment|checking your browser|verifying you are human|enable javascript and cookies/i.test(document.title||''))return true;"
+            + "var t=(document.body&&document.body.innerText)||'';"
+            + "if(t.length<400&&/verifying|checking your browser|just a moment|cloudflare|ray id|تحقق/i.test(t))return true;"
+            + "return false;}catch(e){return false;}})()";
+
+    static final String JS_STATUS_CURRENT =
+            "(function(){try{"
+            + "if(!(document.readyState==='complete'&&document.body&&location.host.indexOf('shoffree')>=0))return 'WAIT';"
+            + "if(" + JS_CHALLENGE + ")return 'WAIT';"
+            + "return 'OK';}catch(e){return 'WAIT';}})()";
+
+    static final String JS_STATUS_NEW =
+            "(function(){try{"
+            + "if(window.__nav!==undefined)return 'WAIT';"
+            + "if(!(document.readyState==='complete'&&document.body&&location.host.indexOf('shoffree')>=0))return 'WAIT';"
+            + "if(" + JS_CHALLENGE + ")return 'WAIT';"
+            + "if(!((document.body.innerText||'').trim()||document.body.querySelector('a[href],img[src],img[data-src]')))return 'WAIT';"
+            + "return 'OK';}catch(e){return 'WAIT';}})()";
+
+    void waitStatus(String js, long timeoutMs, String errMsg) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (true) {
+            String st;
+            try {
+                st = evalOnMain(js, 5000);
+            } catch (Exception e) {
+                st = null;
+            }
+            if ("OK".equals(st)) return;
+            if (System.currentTimeMillis() > deadline) throw new Exception(errMsg);
+            Thread.sleep(600);
+        }
+    }
+
+    String readWindowR() throws Exception {
+        String ls = evalOnMain("String(window.__r===undefined?'':window.__r.length)", 5000);
+        int len = 0;
+        try { if (ls != null) len = Integer.parseInt(ls.trim()); } catch (Exception ignored) { }
+        StringBuilder sb = new StringBuilder(Math.max(0, Math.min(len, 1 << 22)));
+        int off = 0;
+        while (off < len) {
+            String chunk = evalOnMain("window.__r.substr(" + off + ",60000)", 10000);
+            if (chunk == null || chunk.isEmpty()) break;
+            sb.append(chunk);
+            off += chunk.length();
+        }
+        evalOnMain("window.__r=undefined", 3000);
+        return sb.toString();
+    }
+
+    void loadHiddenUrl(final String url) throws Exception {
+        final CountDownLatch l = new CountDownLatch(1);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    synchronized (hiddenInitLock) {
+                        if (hidden != null) hidden.loadUrl(url);
+                    }
+                } finally {
+                    l.countDown();
+                }
+            }
+        });
+        l.await(5, TimeUnit.SECONDS);
+    }
+
+    // GET through real navigation in the hidden WebView: passes Cloudflare challenges
+    // and WAF rules that reject XHR/fetch requests, then returns the rendered HTML.
+    String hiddenGet(String url) throws Exception {
+        ensureHidden();
+        try { evalOnMain("window.__nav=1;1", 3000); } catch (Exception ignored) { }
+        loadHiddenUrl(url);
+        waitStatus(JS_STATUS_NEW, 45000, "تعذر تحميل الصفحة عبر WebView (تحقق Cloudflare أو مهلة)");
+        Thread.sleep(200);
+        evalOnMain("window.__r=document.documentElement.outerHTML;1", 10000);
+        String html = readWindowR();
+        if (html == null || html.trim().isEmpty()) throw new Exception("استجابة فارغة من WebView");
+        return html;
+    }
+
+    // POST (and GET fallback) via in-page fetch() in the hidden WebView, using its cookies.
     String hiddenFetch(String method, String url, String postBody, String referer) throws Exception {
         ensureHidden();
-        long deadline = System.currentTimeMillis() + 35000;
-        while (true) {
-            String st = evalOnMain("(function(){try{return (document.readyState==='complete'&&document.body&&location.host.indexOf('shoffree')>=0&&!/just a moment/i.test(document.title)&&document.body.innerText.length>50)?'OK':'WAIT';}catch(e){return 'WAIT';}})()", 5000);
-            if ("OK".equals(st)) break;
-            if (System.currentTimeMillis() > deadline) throw new Exception("تعذر اجتياز تحقق Cloudflare على الموقع");
-            Thread.sleep(700);
+        try {
+            waitStatus(JS_STATUS_CURRENT, 3000, "");
+        } catch (Exception e) {
+            loadHiddenUrl(BASE + "/");
+            waitStatus(JS_STATUS_CURRENT, 40000, "تعذر اجتياز تحقق Cloudflare على الموقع");
         }
         String opts;
         if ("POST".equals(method)) {
             opts = "{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'XMLHttpRequest'},credentials:'include',body:" + JSONObject.quote(postBody);
         } else {
-            opts = "{method:'GET',headers:{'X-Requested-With':'XMLHttpRequest'},credentials:'include'";
+            opts = "{method:'GET',credentials:'include'";
         }
         if (referer != null && referer.startsWith("http")) opts += ",referrer:" + JSONObject.quote(referer);
         opts += "}";
@@ -239,29 +337,54 @@ public class Engine {
         long dl2 = System.currentTimeMillis() + 30000;
         while (System.currentTimeMillis() < dl2) {
             Thread.sleep(220);
-            String st = evalOnMain("(function(){var v=window.__r;if(v===undefined||v==='__WAIT__')return '__WAIT__';"
-                    + "if(typeof v==='string'&&v.indexOf('__ERR__:')===0)return v;return '__DONE__';})()", 5000);
+            String st;
+            try {
+                st = evalOnMain("(function(){var v=window.__r;if(v===undefined||v==='__WAIT__')return '__WAIT__';"
+                        + "if(typeof v==='string'&&v.indexOf('__ERR__:')===0)return v;return '__DONE__';})()", 5000);
+            } catch (Exception e) {
+                st = null;
+            }
             if (st != null && st.startsWith("__ERR__:")) {
-                evalOnMain("window.__r=undefined", 3000);
+                try { evalOnMain("window.__r=undefined", 3000); } catch (Exception ignored) { }
                 throw new Exception("فشل الجلب عبر WebView: " + st.substring(8));
             }
-            if ("__DONE__".equals(st)) {
-                String ls = evalOnMain("String(window.__r.length)", 5000);
-                int len = 0;
-                try { if (ls != null) len = Integer.parseInt(ls.trim()); } catch (Exception ignored) { }
-                StringBuilder sb = new StringBuilder(Math.max(0, Math.min(len, 1 << 22)));
-                int off = 0;
-                while (off < len) {
-                    String chunk = evalOnMain("window.__r.substr(" + off + ",60000)", 10000);
-                    if (chunk == null || chunk.isEmpty()) break;
-                    sb.append(chunk);
-                    off += chunk.length();
-                }
-                evalOnMain("window.__r=undefined", 3000);
-                return sb.toString();
-            }
+            if ("__DONE__".equals(st)) return readWindowR();
         }
         throw new Exception("انتهت مهلة الجلب عبر WebView");
+    }
+
+    static String jsPairs(String body) {
+        StringBuilder sb = new StringBuilder("[");
+        if (body != null) {
+            for (String kv : body.split("&")) {
+                int i = kv.indexOf('=');
+                String k = i >= 0 ? kv.substring(0, i) : kv;
+                String v = i >= 0 ? kv.substring(i + 1) : "";
+                try {
+                    k = java.net.URLDecoder.decode(k, "UTF-8");
+                    v = java.net.URLDecoder.decode(v, "UTF-8");
+                } catch (Exception ignored) { }
+                if (sb.length() > 1) sb.append(",");
+                sb.append("[").append(JSONObject.quote(k)).append(",").append(JSONObject.quote(v)).append("]");
+            }
+        }
+        return sb.append("]").toString();
+    }
+
+    // POST by real form submission in the hidden WebView (works when XHR gets 403).
+    String hiddenFormPost(String url, String body) throws Exception {
+        ensureHidden();
+        String script = "(function(){try{window.__nav=1;var f=document.createElement('form');"
+                + "f.method='POST';f.action=" + JSONObject.quote(url) + ";f.style.display='none';"
+                + "var p=" + jsPairs(body) + ";"
+                + "for(var i=0;i<p.length;i++){var el=document.createElement('input');el.type='hidden';"
+                + "el.name=p[i][0];el.value=p[i][1];f.appendChild(el);}"
+                + "document.body.appendChild(f);f.submit();return 1;}catch(e){return 0;}})()";
+        evalOnMain(script, 5000);
+        waitStatus(JS_STATUS_NEW, 45000, "تعذر إرسال الطلب عبر WebView");
+        Thread.sleep(200);
+        evalOnMain("window.__r=(document.body&&document.body.innerText)||'';1", 10000);
+        return readWindowR();
     }
 
     String hiddenFetch(String method, String url, String postBody) throws Exception {
@@ -271,13 +394,19 @@ public class Engine {
     String getPage(String url, String referer) throws Exception {
         TextResp r = getPlain(url, referer);
         if (r != null && r.code == 200 && !isChallenge(r.body, r.code)) return r.body;
-        return hiddenFetch("GET", url, null, referer);
+        return hiddenGet(url);
     }
 
     String postForm(String url, String referer, String body) throws Exception {
         TextResp r = postPlain(url, referer, body);
         if (r != null && r.code == 200 && !isChallenge(r.body, r.code) && r.body.trim().startsWith("{")) return r.body;
-        return hiddenFetch("POST", url, body, referer);
+        try {
+            String out = hiddenFetch("POST", url, body, referer);
+            if (out != null && out.trim().startsWith("{")) return out;
+        } catch (Exception ignored) { }
+        String out2 = hiddenFormPost(url, body);
+        if (out2 == null || !out2.trim().startsWith("{")) throw new Exception("فشل جلب السيرفرات من الموقع");
+        return out2;
     }
 
     // ---------------------------------------------------------------- utils
@@ -720,6 +849,8 @@ public class Engine {
             c.setRequestProperty("Accept", "*/*");
             c.setRequestProperty("Accept-Encoding", "identity");
             if (range != null) c.setRequestProperty("Range", range);
+            String ck3 = cookieFor(target);
+            if (ck3 != null) c.setRequestProperty("Cookie", ck3);
             int code = c.getResponseCode();
             String ctype = c.getContentType();
             if (ctype == null || ctype.isEmpty()) ctype = "application/octet-stream";
