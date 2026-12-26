@@ -52,6 +52,7 @@ select{max-width:46vw}
     <button class="ghost cyan" onclick="playDirect()">رابط مباشر</button>
   </div>
   <div class="bar">
+    <select id="srcSel" onchange="onSrc()" title="المصدر"><option value="shoffree">Shoflive (الأساسي)</option></select>
     <select id="catSelect" onchange="onCat()"><option value="">كل التصنيفات</option></select>
     <div class="search">
       <input id="q" type="search" placeholder="ابحث عن فيلم أو مسلسل..." onkeydown="if(event.key==='Enter')doSearch()">
@@ -93,13 +94,36 @@ select{max-width:46vw}
 <script>
 const $ = id => document.getElementById(id);
 let mode = 'movie', page = 1, q = '', cats = {movie:null, series:null};
+let src = '';
+try { src = localStorage.getItem('cimahub_src') || ''; } catch(e) { src = ''; }
+function withSrc(path){ return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'src=' + encodeURIComponent(src || 'shoffree'); }
 let currentSeries = null, hls = null, pushed = false;
 
 function setStatus(t){ $('status').textContent = t; }
 
 async function api(path){
-  const r = await fetch(path, {cache:'no-store'});
+  const r = await fetch(withSrc(path), {cache:'no-store'});
   return r.json();
+}
+
+async function loadSources(){
+  try {
+    const r = await fetch('/api/sources', {cache:'no-store'});
+    const list = await r.json();
+    if (!Array.isArray(list) || !list.length) return;
+    const sel = $('srcSel'); sel.innerHTML = '';
+    list.forEach(s => { const o = document.createElement('option'); o.value = s.id; o.textContent = s.name; sel.appendChild(o); });
+    if (!src || !list.some(s => s.id === src)) src = list[0].id;
+    sel.value = src;
+  } catch(e) { if (!src) src = 'shoffree'; }
+}
+
+function onSrc(){
+  src = $('srcSel').value || 'shoffree';
+  try { localStorage.setItem('cimahub_src', src); } catch(e) {}
+  cats = {movie:null, series:null}; page = 1; q = ''; $('q').value = '';
+  $('seriesPanel').hidden = true; stopVideo(); $('playerCard').hidden = true;
+  loadCategories().then(loadList);
 }
 
 function card(it){
@@ -286,7 +310,7 @@ function playDirect(){
   playSource({url: u, type: /\.m3u8(\?|$)/i.test(u) ? 'hls' : 'mp4', label: 'رابط مباشر', referer: ''}, 'رابط مباشر');
 }
 
-loadCategories().then(loadList);
+loadSources().then(() => loadCategories()).then(loadList);
 </script>
 </body>
 </html>

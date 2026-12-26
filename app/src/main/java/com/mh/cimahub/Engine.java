@@ -49,8 +49,11 @@ public class Engine {
     WebView hidden;
     final Object hiddenInitLock = new Object();
 
+    Sources sources;
+
     public Engine(Context ctx) {
         this.ctx = ctx.getApplicationContext();
+        this.sources = new Sources(this);
     }
 
     // ------------------------------------------------------------------ http
@@ -237,19 +240,40 @@ public class Engine {
             + "if(t.length<400&&/verifying|checking your browser|just a moment|cloudflare|ray id|تحقق/i.test(t))return true;"
             + "return false;}catch(e){return false;}})()";
 
-    static final String JS_STATUS_CURRENT =
-            "(function(){try{"
-            + "if(!(document.readyState==='complete'&&document.body&&location.host.indexOf('shoffree')>=0))return 'WAIT';"
-            + "if(" + JS_CHALLENGE + ")return 'WAIT';"
-            + "return 'OK';}catch(e){return 'WAIT';}})()";
+    static String jsStatusCurrent(String host) {
+        return "(function(){try{"
+                + "if(!(document.readyState==='complete'&&document.body&&location.host.indexOf(" + JSONObject.quote(host) + ")>=0))return 'WAIT';"
+                + "if(" + JS_CHALLENGE + ")return 'WAIT';"
+                + "return 'OK';}catch(e){return 'WAIT';}})()";
+    }
 
-    static final String JS_STATUS_NEW =
-            "(function(){try{"
-            + "if(window.__nav!==undefined)return 'WAIT';"
-            + "if(!(document.readyState==='complete'&&document.body&&location.host.indexOf('shoffree')>=0))return 'WAIT';"
-            + "if(" + JS_CHALLENGE + ")return 'WAIT';"
-            + "if(!((document.body.innerText||'').trim()||document.body.querySelector('a[href],img[src],img[data-src]')))return 'WAIT';"
-            + "return 'OK';}catch(e){return 'WAIT';}})()";
+    static String jsStatusNew(String host) {
+        return "(function(){try{"
+                + "if(window.__nav!==undefined)return 'WAIT';"
+                + "if(!(document.readyState==='complete'&&document.body&&location.host.indexOf(" + JSONObject.quote(host) + ")>=0))return 'WAIT';"
+                + "if(" + JS_CHALLENGE + ")return 'WAIT';"
+                + "if(!((document.body.innerText||'').trim()||document.body.querySelector('a[href],img[src],img[data-src]')))return 'WAIT';"
+                + "return 'OK';}catch(e){return 'WAIT';}})()";
+    }
+
+    static String hostOf(String url) {
+        try {
+            String h = new URI(url).getHost();
+            if (h == null) return "";
+            return h.startsWith("www.") ? h.substring(4) : h;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    static String originOf(String url) {
+        try {
+            URI u = new URI(url);
+            return u.getScheme() + "://" + u.getHost() + "/";
+        } catch (Exception e) {
+            return BASE + "/";
+        }
+    }
 
     void waitStatus(String js, long timeoutMs, String errMsg) throws Exception {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -305,7 +329,7 @@ public class Engine {
         ensureHidden();
         try { evalOnMain("window.__nav=1;1", 3000); } catch (Exception ignored) { }
         loadHiddenUrl(url);
-        waitStatus(JS_STATUS_NEW, 45000, "تعذر تحميل الصفحة عبر WebView (تحقق Cloudflare أو مهلة)");
+        waitStatus(jsStatusNew(hostOf(url)), 45000, "تعذر تحميل الصفحة عبر WebView (تحقق Cloudflare أو مهلة)");
         Thread.sleep(200);
         evalOnMain("window.__r=document.documentElement.outerHTML;1", 10000);
         String html = readWindowR();
@@ -316,11 +340,12 @@ public class Engine {
     // POST (and GET fallback) via in-page fetch() in the hidden WebView, using its cookies.
     String hiddenFetch(String method, String url, String postBody, String referer) throws Exception {
         ensureHidden();
+        String host = hostOf(url);
         try {
-            waitStatus(JS_STATUS_CURRENT, 3000, "");
+            waitStatus(jsStatusCurrent(host), 3000, "");
         } catch (Exception e) {
-            loadHiddenUrl(BASE + "/");
-            waitStatus(JS_STATUS_CURRENT, 40000, "تعذر اجتياز تحقق Cloudflare على الموقع");
+            loadHiddenUrl(originOf(url));
+            waitStatus(jsStatusCurrent(host), 40000, "تعذر اجتياز تحقق Cloudflare على الموقع");
         }
         String opts;
         if ("POST".equals(method)) {
@@ -381,7 +406,7 @@ public class Engine {
                 + "el.name=p[i][0];el.value=p[i][1];f.appendChild(el);}"
                 + "document.body.appendChild(f);f.submit();return 1;}catch(e){return 0;}})()";
         evalOnMain(script, 5000);
-        waitStatus(JS_STATUS_NEW, 45000, "تعذر إرسال الطلب عبر WebView");
+        waitStatus(jsStatusNew(hostOf(url)), 45000, "تعذر إرسال الطلب عبر WebView");
         Thread.sleep(200);
         evalOnMain("window.__r=(document.body&&document.body.innerText)||'';1", 10000);
         return readWindowR();
@@ -407,6 +432,67 @@ public class Engine {
         String out2 = hiddenFormPost(url, body);
         if (out2 == null || !out2.trim().startsWith("{")) throw new Exception("فشل جلب السيرفرات من الموقع");
         return out2;
+    }
+
+    // -------------------------------------------------- generic source helpers
+
+    TextResp httpRequest(String url, String method, String referer, String ua, Map<String, String> extra, String body) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            if ("POST".equals(method)) {
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+            }
+            String useUa = (ua == null || ua.isEmpty()) ? UA : ua;
+            c.setRequestProperty("User-Agent", useUa);
+            c.setRequestProperty("Accept-Language", "ar,en;q=0.9");
+            c.setRequestProperty("Accept-Encoding", "identity");
+            if (referer != null && !referer.isEmpty()) c.setRequestProperty("Referer", referer);
+            if (extra != null) {
+                for (Map.Entry<String, String> en : extra.entrySet()) c.setRequestProperty(en.getKey(), en.getValue());
+            }
+            String ck = cookieFor(url);
+            if (ck != null) c.setRequestProperty("Cookie", ck);
+            if ("POST".equals(method) && body != null) {
+                OutputStream os = c.getOutputStream();
+                os.write(body.getBytes("UTF-8"));
+                os.flush();
+                os.close();
+            }
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            String text = readAll(in);
+            return new TextResp(code, text, c.getContentType());
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    TextResp httpGet(String url, String referer, String ua, Map<String, String> extra) {
+        return httpRequest(url, "GET", referer, ua, extra, null);
+    }
+
+    TextResp httpPost(String url, String referer, String ua, Map<String, String> extra, String body) {
+        return httpRequest(url, "POST", referer, ua, extra, body);
+    }
+
+    // direct fetch, falling back to real navigation in the hidden WebView (passes Cloudflare)
+    String fetchPage(String url, String referer, String ua, Map<String, String> extra) throws Exception {
+        TextResp r = httpGet(url, referer, ua, extra);
+        if (r != null && r.code == 200 && r.body != null && !r.body.trim().isEmpty() && !isChallenge(r.body, r.code)) return r.body;
+        boolean blocked = r == null || r.code == 403 || r.code == 503 || r.code == 429 || (r.body != null && isChallenge(r.body, r.code));
+        if (blocked) return hiddenGet(url);
+        throw new Exception("HTTP " + (r == null ? "?" : r.code) + " من السيرفر البعيد");
+    }
+
+    String fetchPage(String url, String referer) throws Exception {
+        return fetchPage(url, referer, UA, null);
     }
 
     // ---------------------------------------------------------------- utils
@@ -746,39 +832,42 @@ public class Engine {
     public WebResourceResponse handleApi(String path, Uri u) {
         String json;
         try {
+            String srcId = u.getQueryParameter("src");
+            Sources.Src src = sources.get(srcId);
             if (path.equals("/api/ping")) {
                 JSONObject o = new JSONObject();
                 o.put("ok", true);
                 o.put("engine", "internal");
                 json = o.toString();
+            } else if (path.equals("/api/sources")) {
+                json = sources.list().toString();
             } else if (path.equals("/api/categories")) {
                 String t = u.getQueryParameter("type");
                 if (t == null) t = "movie";
-                json = parseCategories("series".equals(t) ? "series" : "movies").toString();
+                json = src.categories(t).toString();
             } else if (path.equals("/api/list")) {
                 String t = u.getQueryParameter("type");
                 if (t == null) t = "movie";
                 String cat = u.getQueryParameter("cat");
                 if (cat == null) cat = "";
+                String q = u.getQueryParameter("q");
+                if (q == null) q = "";
                 String pageS = u.getQueryParameter("page");
                 int page = 1;
                 try { page = Integer.parseInt(pageS); } catch (Exception ignored) { }
-                String sec = "series".equals(t) ? "series" : "movies";
-                String base = cat.isEmpty() ? BASE + "/" + sec : BASE + "/" + sec + "/" + cat;
-                String url = page <= 1 ? base : base + "/page/" + page;
-                json = parseCatalogCards(getPage(url, BASE + "/"), "series".equals(t)).toString();
+                json = src.list(t, cat, page, q).toString();
             } else if (path.equals("/api/search")) {
                 String t = u.getQueryParameter("type");
                 if (t == null) t = "movie";
                 String q = u.getQueryParameter("q");
                 if (q == null) q = "";
-                String url = BASE + "/search?query=" + Uri.encode(q);
-                json = parseCatalogCards(getPage(url, BASE + "/"), "series".equals(t)).toString();
+                json = src.list(t, "", 1, q).toString();
             } else if (path.equals("/api/series")) {
                 String url = u.getQueryParameter("url");
-                json = getSeriesDetail(url).toString();
+                json = src.series(url).toString();
             } else if (path.equals("/api/resolve")) {
-                json = resolveSources(u.getQueryParameter("id")).toString();
+                String type = u.getQueryParameter("type");
+                json = src.resolve(u.getQueryParameter("id")).toString();
             } else {
                 json = errorJson("unknown api endpoint");
             }
